@@ -1,104 +1,125 @@
 # Universal Dataset Quality Analyzer
 
-A full-stack web application (**React + TypeScript** frontend and **Python + FastAPI** backend) that accepts tabular datasets, analyzes data quality, identifies universal and domain-specific issues, and exports downloadable reports **without ever modifying or deleting the original source records**.
+A Python-based **Universal Dataset Quality Analyzer** with a **FastAPI** backend and **React + TypeScript** frontend. It analyzes datasets from different domains, identifies data-quality issues, detects column semantics, calculates separate quality metrics, and generates detailed downloadable reports **without modifying the original dataset**.
 
-## Core Workflow
-1. **Upload Dataset** — Upload a CSV or Excel (`.xlsx`) file *(Version 1 scope; JSON, XML, and YAML planned as later extensions)*.
-2. **Parse & Profile** — Validate file type/size, load into a normalized DataFrame, and generate column profiles and summary statistics.
-3. **Universal Quality Checks** — Classify every eligible cell into **Valid**, **Invalid**, or **Missing**; detect duplicate rows and flag potential numerical outliers.
-4. **Optional Domain Rules** — Apply configurable domain rules (starting with a **Retail / E-commerce** profile) and group findings by severity (`Critical`, `High`, `Medium`, `Low`).
-5. **Dashboard & Reports** — View overall/column-wise metrics, charts, and row-level error tables, and export **CSV**, **Excel**, and **PDF** reports.
+The system is built around three core analytical engines:
+- **Quality Engine** — Detects structural, type, pattern, range, consistency, and statistical issues.
+- **Semantic Engine** — Identifies column meanings and requests user confirmation when unclear before applying domain-specific rules.
+- **Metrics Engine** — Calculates independent quality measurements without arbitrary weighted scoring.
 
 ---
 
-## Technology Stack
+## Technologies Used
 
-| Layer | Technologies | Purpose |
-| :--- | :--- | :--- |
-| **Frontend** | React, TypeScript, Tailwind CSS | Web UI, file upload, interactive dashboard |
-| **Visualization & Tables** | Recharts, TanStack Table | Quality charts, dataset preview, error tables |
-| **API Client** | Axios | Frontend-to-backend HTTP communication |
-| **Backend API** | Python 3, FastAPI | Upload handling, analysis orchestration, JSON API |
-| **Data Processing & Validation** | Pandas, NumPy, SciPy, Pandera, `openpyxl` | Parsing, profiling, statistical & schema checks |
-| **Storage & Export** | SQLite, ReportLab | Analysis history and PDF/CSV/Excel exports |
-| **Future Format Parsers** | `jsonschema`, `lxml`, `PyYAML` | Planned JSON, XML, and YAML support |
+| Technology | Purpose |
+| :--- | :--- |
+| **Python** | Main programming language |
+| **Pandas** | Dataset processing and analysis |
+| **NumPy** | Numerical operations |
+| **SciPy** | Statistical analysis |
+| **Regular Expressions** | Pattern and format detection |
+| **FastAPI** | Backend API |
+| **Pydantic** | Data validation |
+| **OpenPyXL** | Excel file processing |
+| **React + TypeScript** | Frontend dashboard |
+| **Matplotlib / Plotly** | Data visualization |
 
 ---
 
-## Planned Project Structure
+## How the System Works
 
 ```text
-dataset-quality-analyzer/
-├── frontend/
-│   └── src/
-│       ├── components/
-│       ├── pages/
-│       ├── services/api.ts
-│       ├── types/
-│       └── App.tsx
-├── backend/
-│   ├── main.py
-│   ├── modules/
-│   │   ├── data_loader.py
-│   │   ├── profiler.py
-│   │   ├── universal_checks.py
-│   │   ├── domain_rules/retail.py
-│   │   ├── quality_metrics.py
-│   │   └── report_generator.py
-│   └── tests/
-├── data/sample_dataset.csv
-├── reports/
-├── requirements.txt
-├── README.md
-└── .gitignore
+Dataset Upload (CSV / Excel)
+        │
+        ▼
+Data Processing (Pandas DataFrame)
+        │
+        ▼
+Data Profiling (Types, patterns, statistics, missing values)
+        │
+        ├──▶ Quality Engine (Detects problems)
+        └──▶ Semantic Engine (Identifies meanings + user confirmation)
+        │
+        ▼
+Metrics Engine (Calculates quality measurements)
+        │
+        ▼
+Dashboard and Reports (Results, visualizations, and exports)
 ```
+
+### Module Communication Workflow (FastAPI)
+1. Frontend sends the uploaded CSV or Excel file to **FastAPI**.
+2. FastAPI passes the file to the processing module.
+3. The processing module converts the dataset into a **Pandas DataFrame**.
+4. Profiling analyzes dataset structure, types, patterns, statistics, and missing values.
+5. The **Quality Engine** and **Semantic Engine** analyze the dataset.
+6. User confirmation is collected when column meaning is unclear.
+7. The **Metrics Engine** calculates quality measurements.
+8. FastAPI returns the structured results as JSON.
+9. The **React + TypeScript** frontend displays findings, visualizations, and export options on the dashboard.
 
 ---
 
-## Quality Measurement & Design Rules
+## Analytical Engines
 
-- **Cell Classification:** Every eligible cell is assigned to exactly one category:
-  - **Valid:** Populated and conforms to the expected type/format and rules.
-  - **Invalid:** Populated but violates the expected type/format or validation rule.
-  - **Missing:** Empty, null, or whitespace-only *(never double-counted as a type error)*.
-- **Overall & Column-Wise Percentages:**
-  - `Valid % + Invalid % + Missing % = 100%` (over total eligible cells, excluding structural/non-applicable cells).
-  - `Column Valid % + Column Invalid % + Column Missing % = 100%` per column.
-  - `Duplicate % = Duplicate rows / Total rows × 100`.
-- **No Weighted Scoring:** Universal percentages are reported separately without combining metrics into an arbitrary weighted score.
-- **Outliers & Severity:** Numerical outliers are flagged as potential anomalies rather than automatically invalid values. Domain-rule findings are grouped into `Critical`, `High`, `Medium`, and `Low` severities without altering universal percentages.
-- **Read-Only Guarantee:** Source datasets are never mutated or silently cleaned.
+### A. Quality Engine
+Identifies dataset problems using reusable validation rules in Python, Pandas, NumPy, SciPy, and Regular Expressions:
 
----
+| Check | Implementation |
+| :--- | :--- |
+| Missing values | `isna()` |
+| Empty values | String checks |
+| Duplicate records | `duplicated()` |
+| Data types | Pandas dtype and conversion checks |
+| Range validation | Minimum / maximum comparisons |
+| Pattern validation | Regular expressions |
+| Statistical anomalies | IQR and Z-score |
+| Cross-column consistency | Custom Python conditions |
 
-## Setup & Execution *(Once Modules Are Implemented)*
+**Working process:** Receives the processed dataset → examines column types and characteristics → determines applicable validation rules → executes rules → records findings with row number, column, observed value, rule, and explanation.
 
-### Backend (FastAPI)
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-uvicorn backend.main:app --reload
-```
+### B. Semantic Engine
+Distinguishes technical data types from real-world column meanings (e.g., differentiating `salary`, `price`, or `quantity` among numeric columns) using Python dictionaries, regular expressions, Pandas, and custom logic:
+1. **Column name analysis** — Synonym dictionaries to identify familiar names.
+2. **Value analysis** — Inspect values and recognizable patterns.
+3. **Relationship analysis** — Examine relationships between columns.
+4. **User confirmation** — Ask the user when a column's meaning is unclear, then apply relevant domain-specific rules once confirmed.
 
-### Frontend (React + TypeScript)
-```bash
-cd frontend
-npm install
-npm run dev
-```
+### C. Metrics Engine
+Measures overall dataset quality using Pandas and NumPy. Metrics are **reported separately rather than combining them with arbitrary weights**:
 
-### Tests
-```bash
-pytest backend/tests
-```
+| Metric | Calculation |
+| :--- | :--- |
+| **Completeness** | `Populated eligible cells / Eligible cells` |
+| **Validity** | `Valid populated cells / Evaluated populated cells` |
+| **Uniqueness** | `Non-duplicate records / Evaluated records` |
+| **Consistency** | `Records passing logical checks / Evaluated records` |
+| **Anomaly rate** | `Flagged observations / Evaluated observations` |
 
 ---
 
-## Sample Output Overview
-When run on a sample retail dataset (e.g., `data/sample_dataset.csv` containing missing customer IDs, negative quantities/prices, duplicate rows, unexpected currencies, invalid order statuses, and order-total mismatches), the analyzer returns a structured JSON response containing:
-- `file_info`: file metadata, row/column counts, and denominator details
-- `profile`: per-column statistics and inferred types
-- `universal_checks`: Valid/Invalid/Missing counts, duplicate row references, and potential anomalies
-- `domain_checks`: Retail rule violations with severity (`Critical`/`High`/`Medium`/`Low`) and row references
-- `quality_metrics`: overall and column-wise `Valid %`, `Invalid %`, `Missing %`, and `Duplicate %`
+## Final Output
+Users receive:
+- Dataset summary and column profiles
+- Missing-value and duplicate reports
+- Invalid-value findings
+- Anomaly warnings
+- Semantic suggestions requiring confirmation
+- Individual quality metrics
+- Visualizations
+- Downloadable **CSV**, **Excel**, and **PDF** reports
+
+---
+
+## Development Plan
+
+| Phase | Work |
+| :--- | :--- |
+| **1** | CSV and Excel file processing |
+| **2** | Dataset profiling |
+| **3** | Universal quality rules |
+| **4** | Semantic detection and confirmation |
+| **5** | Metrics calculation |
+| **6** | FastAPI integration |
+| **7** | Dashboard development |
+| **8** | Report generation and testing |
