@@ -23,6 +23,12 @@ def _compute_zscores(values: pd.Series) -> np.ndarray | None:
     return (arr - mean) / std
 
 
+def _to_row_number(idx: Any) -> Any:
+    if isinstance(idx, (int, np.integer)):
+        return int(idx) + 1
+    return idx
+
+
 def profile_dataset(
     df: pd.DataFrame,
     iqr_multiplier: float = 1.5,
@@ -86,7 +92,7 @@ def profile_dataset(
                         if val < lower or val > upper:
                             direction = "below Q1 - 1.5*IQR" if val < lower else "above Q3 + 1.5*IQR"
                             flagged_rows.add(idx)
-                            row_id = int(idx) if isinstance(idx, (int, np.integer)) else idx
+                            row_id = _to_row_number(idx)
                             val_f = float(val)
                             anomalies.append(
                                 {
@@ -108,7 +114,7 @@ def profile_dataset(
             if z_scores is not None:
                 for idx, z_val in zip(vals.index, z_scores):
                     if np.isfinite(z_val) and abs(float(z_val)) >= zscore_threshold and idx not in flagged_rows:
-                        row_id = int(idx) if isinstance(idx, (int, np.integer)) else idx
+                        row_id = _to_row_number(idx)
                         val_f = float(vals.loc[idx])
                         anomalies.append(
                             {

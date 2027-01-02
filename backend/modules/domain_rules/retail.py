@@ -17,6 +17,12 @@ DEFAULT_ACCEPTED_STATUSES = {
 DEFAULT_SUPPORTED_CURRENCIES = {"INR", "USD", "EUR", "GBP"}
 
 
+def _to_row_number(idx: Any) -> Any:
+    if isinstance(idx, (int, np.integer)):
+        return int(idx) + 1
+    return idx
+
+
 def run_domain_rules(
     df: pd.DataFrame,
     domain: str = "retail",
@@ -57,7 +63,7 @@ def run_domain_rules(
     total_col = resolve("order_total", ["order_total", "total_amount", "total"])
 
     for idx in working.index:
-        row_id = int(idx) if isinstance(idx, (int, np.integer)) else idx
+        row_id = _to_row_number(idx)
 
         if price_col and pd.notna(working.at[idx, price_col]):
             raw = working.at[idx, price_col]

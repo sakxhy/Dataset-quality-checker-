@@ -17,6 +17,6 @@ def test_profiler_stats_anomalies_and_non_mutation():
     assert result["columns"]["price"]["missing_count"] == 0
     assert result["columns"]["note"]["missing_count"] == 1
     assert any(
-        a["row"] == 5 and a["status"] == "Warning" and a["value"] == 500.0
+        a["row"] == 6 and a["status"] == "Warning" and a["value"] == 500.0
         for a in result["anomalies"]
     )
