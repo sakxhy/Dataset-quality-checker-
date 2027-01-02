@@ -12,6 +12,7 @@ import io
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from xml.sax.saxutils import escape
 
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
@@ -43,6 +44,106 @@ def _fmt_val(value: Any) -> str:
     return str(value)
 
 
+def _pdf_text(value: Any) -> str:
+    """Escape dynamic text before passing it to ReportLab XML Paragraphs."""
+    return escape(_fmt_val(value))
+
+
+def _get_observed_value(item: dict[str, Any]) -> Any:
+    """Read canonical ``value`` or Member 3's ``observed_value`` field."""
+    if "value" in item:
+        return item.get("value")
+    return item.get("observed_value")
+
+
+def _normalize_semantics(raw_semantics: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """Support both normalized list and Member 3 dict semantic suggestions."""
+    if not isinstance(raw_semantics, dict):
+        return []
+    raw_suggestions = raw_semantics.get("suggestions")
+    if isinstance(raw_suggestions, list):
+        return [item for item in raw_suggestions if isinstance(item, dict)]
+    if isinstance(raw_suggestions, dict):
+        needs_review = {str(col) for col in (raw_semantics.get("needs_confirmation") or [])}
+        conflicts_by_col: dict[str, str] = {}
+        for conflict in raw_semantics.get("conflicts") or []:
+            if isinstance(conflict, dict) and conflict.get("column") is not None:
+                conflicts_by_col[str(conflict["column"])] = str(
+                    conflict.get("explanation") or "Ambiguous column meaning."
+                )
+        items: list[dict[str, Any]] = []
+        for col, info in raw_suggestions.items():
+            if not isinstance(info, dict):
+                continue
+            col_name = str(col)
+            concept = info.get("concept")
+            source = str(info.get("source") or "")
+            is_user_confirmed = source == "user_confirmed"
+            flagged = (
+                col_name in needs_review
+                or col_name in conflicts_by_col
+                or (bool(concept) and not is_user_confirmed and not info.get("confirmed"))
+            )
+            status = (
+                "confirmed"
+                if is_user_confirmed
+                else "uncertain"
+                if flagged
+                else "suggested"
+                if concept
+                else "unmatched"
+            )
+            items.append(
+                {
+                    "column": col_name,
+                    "suggested_type": concept,
+                    "confidence": info.get("confidence"),
+                    "needs_confirmation": False if is_user_confirmed else flagged,
+                    "status": status,
+                    "reason": conflicts_by_col.get(col_name) or source or "-",
+                }
+            )
+        return items
+    return []
+
+
+def _collect_anomalies(
+    profile_anomalies: list[Any],
+    universal_findings: list[Any],
+) -> list[dict[str, Any]]:
+    """Combine profile anomalies and universal warnings without duplicates."""
+    merged: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, Any, str]] = set()
+    for item in profile_anomalies:
+        if not isinstance(item, dict):
+            continue
+        key = (
+            str(item.get("rule_id") or ""),
+            str(item.get("column") or ""),
+            item.get("row"),
+            str(item.get("explanation") or ""),
+        )
+        if key not in seen:
+            seen.add(key)
+            merged.append(item)
+    for item in universal_findings:
+        if not isinstance(item, dict):
+            continue
+        status = str(item.get("status") or "").strip().lower()
+        category = str(item.get("category") or "").strip().lower()
+        if status == "warning" or category in {"anomaly", "outlier"}:
+            key = (
+                str(item.get("rule_id") or ""),
+                str(item.get("column") or ""),
+                item.get("row"),
+                str(item.get("explanation") or ""),
+            )
+            if key not in seen:
+                seen.add(key)
+                merged.append(item)
+    return merged
+
+
 def _normalize_format(report_format: str) -> str:
     fmt = report_format.strip().lower()
     if fmt == "xlsx":
@@ -68,8 +169,9 @@ def _extract_sections(analysis_result: dict[str, Any]) -> dict[str, Any]:
         or analysis_result.get("findings")
         or []
     )
-    anomalies = (analysis_result.get("profile") or {}).get("anomalies") or []
-    semantics = (analysis_result.get("semantics") or {}).get("suggestions") or []
+    profile_anomalies = (analysis_result.get("profile") or {}).get("anomalies") or []
+    anomalies = _collect_anomalies(profile_anomalies, universal_findings)
+    semantics = _normalize_semantics(analysis_result.get("semantics"))
     domain_findings = (analysis_result.get("domain_results") or {}).get("findings") or []
 
     return {
@@ -136,6 +238,8 @@ def _generate_csv(sections: dict[str, Any]) -> bytes:
         "Valid",
         "Invalid",
         "Missing",
+        "Not Applicable",
+        "Unevaluated",
         "Completeness",
         "Validity",
         "Coverage",
@@ -148,6 +252,8 @@ def _generate_csv(sections: dict[str, Any]) -> bytes:
             col.get("valid_cells", 0),
             col.get("invalid_cells", 0),
             col.get("missing_cells", 0),
+            col.get("not_applicable_cells", 0),
+            col.get("unevaluated_cells", 0),
             _fmt_pct(col.get("completeness")),
             _fmt_pct(col.get("validity")),
             _fmt_pct(col.get("validation_coverage")),
@@ -164,7 +270,7 @@ def _generate_csv(sections: dict[str, Any]) -> bytes:
             _fmt_val(finding.get("status")),
             _fmt_val(finding.get("column")),
             _fmt_val(finding.get("row")),
-            _fmt_val(finding.get("value")),
+            _fmt_val(_get_observed_value(finding)),
             _fmt_val(finding.get("explanation")),
         ])
     writer.writerow([])
@@ -177,13 +283,13 @@ def _generate_csv(sections: dict[str, Any]) -> bytes:
             _fmt_val(anomaly.get("status", "warning")),
             _fmt_val(anomaly.get("column")),
             _fmt_val(anomaly.get("row")),
-            _fmt_val(anomaly.get("value")),
+            _fmt_val(_get_observed_value(anomaly)),
             _fmt_val(anomaly.get("explanation")),
         ])
     writer.writerow([])
 
     writer.writerow(["SEMANTIC SUGGESTIONS"])
-    writer.writerow(["Column", "Suggested Meaning", "Confidence", "Needs Confirmation", "Status"])
+    writer.writerow(["Column", "Suggested Meaning", "Confidence", "Needs Confirmation", "Status", "Reason"])
     for item in sections["semantics"]:
         writer.writerow([
             _fmt_val(item.get("column")),
@@ -191,6 +297,7 @@ def _generate_csv(sections: dict[str, Any]) -> bytes:
             _fmt_val(item.get("confidence")),
             _fmt_val(item.get("needs_confirmation")),
             _fmt_val(item.get("status")),
+            _fmt_val(item.get("reason")),
         ])
     writer.writerow([])
 
@@ -203,7 +310,7 @@ def _generate_csv(sections: dict[str, Any]) -> bytes:
             _fmt_val(finding.get("status")),
             _fmt_val(finding.get("column")),
             _fmt_val(finding.get("row")),
-            _fmt_val(finding.get("value")),
+            _fmt_val(_get_observed_value(finding)),
             _fmt_val(finding.get("explanation")),
         ])
 
@@ -282,6 +389,7 @@ def _generate_excel(sections: dict[str, Any]) -> bytes:
         "Invalid",
         "Missing",
         "Not Applicable",
+        "Unevaluated",
         "Completeness",
         "Validity",
         "Coverage",
@@ -297,6 +405,7 @@ def _generate_excel(sections: dict[str, Any]) -> bytes:
             col.get("invalid_cells", 0),
             col.get("missing_cells", 0),
             col.get("not_applicable_cells", 0),
+            col.get("unevaluated_cells", 0),
             _fmt_pct(col.get("completeness")),
             _fmt_pct(col.get("validity")),
             _fmt_pct(col.get("validation_coverage")),
@@ -316,7 +425,7 @@ def _generate_excel(sections: dict[str, Any]) -> bytes:
             _fmt_val(finding.get("status")),
             _fmt_val(finding.get("column")),
             _fmt_val(finding.get("row")),
-            _fmt_val(finding.get("value")),
+            _fmt_val(_get_observed_value(finding)),
             _fmt_val(finding.get("explanation")),
         ])
     _auto_fit_columns(ws_issues)
@@ -331,7 +440,7 @@ def _generate_excel(sections: dict[str, Any]) -> bytes:
             _fmt_val(anomaly.get("status", "warning")),
             _fmt_val(anomaly.get("column")),
             _fmt_val(anomaly.get("row")),
-            _fmt_val(anomaly.get("value")),
+            _fmt_val(_get_observed_value(anomaly)),
             _fmt_val(anomaly.get("explanation")),
         ])
     _auto_fit_columns(ws_anom)
@@ -365,7 +474,7 @@ def _generate_excel(sections: dict[str, Any]) -> bytes:
             _fmt_val(finding.get("status")),
             _fmt_val(finding.get("column")),
             _fmt_val(finding.get("row")),
-            _fmt_val(finding.get("value")),
+            _fmt_val(_get_observed_value(finding)),
             _fmt_val(finding.get("explanation")),
         ])
     _auto_fit_columns(ws_dom)
@@ -422,7 +531,7 @@ def _generate_pdf(sections: dict[str, Any]) -> bytes:
 
     elements: list[Any] = [
         Paragraph("Universal Dataset Quality Analyzer — Report", styles["Title"]),
-        Paragraph(f"Generated at: {sections['generated_at']}", note_style),
+        Paragraph(f"Generated at: {_pdf_text(sections['generated_at'])}", note_style),
         Spacer(1, 12),
     ]
 
@@ -477,13 +586,26 @@ def _generate_pdf(sections: dict[str, Any]) -> bytes:
     # Column-wise summary
     if sections["column_summaries"]:
         elements.append(Paragraph("Column-Wise Quality Summary", styles["Heading2"]))
-        col_rows = [["Column", "Valid", "Invalid", "Missing", "Completeness", "Validity", "Coverage", "Anomalies"]]
+        col_rows = [[
+            "Column",
+            "Valid",
+            "Invalid",
+            "Missing",
+            "N/A",
+            "Uneval.",
+            "Completeness",
+            "Validity",
+            "Coverage",
+            "Anomalies",
+        ]]
         for col in sections["column_summaries"]:
             col_rows.append([
                 _fmt_val(col.get("column")),
                 str(col.get("valid_cells", 0)),
                 str(col.get("invalid_cells", 0)),
                 str(col.get("missing_cells", 0)),
+                str(col.get("not_applicable_cells", 0)),
+                str(col.get("unevaluated_cells", 0)),
                 _fmt_pct(col.get("completeness")),
                 _fmt_pct(col.get("validity")),
                 _fmt_pct(col.get("validation_coverage")),
@@ -499,12 +621,12 @@ def _generate_pdf(sections: dict[str, Any]) -> bytes:
         issue_rows = [["Rule ID", "Status", "Column", "Row", "Value", "Explanation"]]
         for finding in findings[:150]:
             issue_rows.append([
-                _fmt_val(finding.get("rule_id")),
-                _fmt_val(finding.get("status")),
-                _fmt_val(finding.get("column")),
+                Paragraph(_pdf_text(finding.get("rule_id")), cell_style),
+                Paragraph(_pdf_text(finding.get("status")), cell_style),
+                Paragraph(_pdf_text(finding.get("column")), cell_style),
                 _fmt_val(finding.get("row")),
-                _fmt_val(finding.get("value")),
-                Paragraph(_fmt_val(finding.get("explanation")), cell_style),
+                Paragraph(_pdf_text(_get_observed_value(finding)), cell_style),
+                Paragraph(_pdf_text(finding.get("explanation")), cell_style),
             ])
         elements.append(_make_pdf_table(issue_rows, [1.2 * inch, 0.8 * inch, 1.3 * inch, 0.6 * inch, 1.2 * inch, 4.9 * inch]))
         if len(findings) > 150:
@@ -513,21 +635,65 @@ def _generate_pdf(sections: dict[str, Any]) -> bytes:
         elements.append(Paragraph("No universal issues detected.", note_style))
     elements.append(Spacer(1, 12))
 
+    # Statistical anomalies (warnings only)
+    elements.append(Paragraph("Statistical Anomaly Warnings", styles["Heading2"]))
+    anomalies = sections["anomalies"]
+    if anomalies:
+        anom_rows = [["Rule ID", "Status", "Column", "Row", "Value", "Explanation"]]
+        for anomaly in anomalies[:100]:
+            anom_rows.append([
+                Paragraph(_pdf_text(anomaly.get("rule_id")), cell_style),
+                Paragraph(_pdf_text(anomaly.get("status", "warning")), cell_style),
+                Paragraph(_pdf_text(anomaly.get("column")), cell_style),
+                _fmt_val(anomaly.get("row")),
+                Paragraph(_pdf_text(_get_observed_value(anomaly)), cell_style),
+                Paragraph(_pdf_text(anomaly.get("explanation")), cell_style),
+            ])
+        elements.append(_make_pdf_table(anom_rows, [1.2 * inch, 0.8 * inch, 1.3 * inch, 0.6 * inch, 1.2 * inch, 4.9 * inch]))
+        if len(anomalies) > 100:
+            elements.append(Paragraph(f"Showing first 100 of {len(anomalies)} anomaly warnings. Export CSV/Excel for the complete list.", note_style))
+    else:
+        elements.append(Paragraph("No statistical anomalies flagged.", note_style))
+    elements.append(Spacer(1, 12))
+
+    # Semantic suggestions
+    elements.append(Paragraph("Semantic Suggestions", styles["Heading2"]))
+    semantics = sections["semantics"]
+    if semantics:
+        sem_rows = [["Column", "Suggested Meaning", "Confidence", "Needs Review", "Status", "Reason"]]
+        for item in semantics:
+            sem_rows.append([
+                Paragraph(_pdf_text(item.get("column")), cell_style),
+                Paragraph(_pdf_text(item.get("suggested_type")), cell_style),
+                _fmt_val(item.get("confidence")),
+                _fmt_val(item.get("needs_confirmation")),
+                Paragraph(_pdf_text(item.get("status")), cell_style),
+                Paragraph(_pdf_text(item.get("reason")), cell_style),
+            ])
+        elements.append(_make_pdf_table(sem_rows, [1.5 * inch, 1.5 * inch, 0.9 * inch, 1.0 * inch, 1.0 * inch, 4.1 * inch]))
+    else:
+        elements.append(Paragraph("No semantic suggestions available.", note_style))
+    elements.append(Spacer(1, 12))
+
     # Separate domain violations
     elements.append(Paragraph("Domain Violations (Separate from Universal Metrics)", styles["Heading2"]))
     dom_findings = sections["domain_findings"]
     if dom_findings:
+        if sections.get("domain_name"):
+            elements.append(Paragraph(f"Domain: {_pdf_text(sections.get('domain_name'))}", note_style))
         dom_rows = [["Rule ID", "Status", "Column", "Row", "Value", "Explanation"]]
         for finding in dom_findings[:100]:
             dom_rows.append([
-                _fmt_val(finding.get("rule_id")),
-                _fmt_val(finding.get("status")),
-                _fmt_val(finding.get("column")),
+                Paragraph(_pdf_text(finding.get("rule_id")), cell_style),
+                Paragraph(_pdf_text(finding.get("status")), cell_style),
+                Paragraph(_pdf_text(finding.get("column")), cell_style),
                 _fmt_val(finding.get("row")),
-                _fmt_val(finding.get("value")),
-                Paragraph(_fmt_val(finding.get("explanation")), cell_style),
+                Paragraph(_pdf_text(_get_observed_value(finding)), cell_style),
+                Paragraph(_pdf_text(finding.get("explanation")), cell_style),
             ])
         elements.append(_make_pdf_table(dom_rows, [1.2 * inch, 0.8 * inch, 1.3 * inch, 0.6 * inch, 1.2 * inch, 4.9 * inch]))
+        if len(dom_findings) > 100:
+            elements.append(Paragraph(f"Showing first 100 of {len(dom_findings)} domain violations. Export CSV/Excel for the complete list.", note_style))
     else:
         elements.append(Paragraph("No domain-specific violations reported.", note_style))
 

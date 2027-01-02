@@ -146,3 +146,95 @@ def test_generate_pdf_report():
 def test_invalid_format_raises():
     with pytest.raises(ValueError):
         generate_report(SAMPLE_ANALYSIS, "docx")
+
+
+def test_reports_handle_member3_shapes_xml_chars_and_universal_warnings():
+    analysis = {
+        "analyzed_at": "2026-12-31 12:00:00 UTC",
+        "metadata": {"filename": "a&b.csv", "format": "csv", "row_count": 3, "column_count": 2},
+        "metrics": {
+            "cell_distribution": {"valid_cells": 5, "invalid_cells": 1, "missing_cells": 0},
+            "metrics": {},
+            "column_summaries": [
+                {
+                    "column": "price",
+                    "valid_cells": 2,
+                    "invalid_cells": 1,
+                    "missing_cells": 0,
+                    "not_applicable_cells": 1,
+                    "unevaluated_cells": 1,
+                    "completeness": 100.0,
+                    "validity": 66.67,
+                    "validation_coverage": 80.0,
+                    "issue_count": 1,
+                    "anomaly_count": 2,
+                }
+            ],
+        },
+        "universal_checks": {
+            "findings": [
+                {
+                    "rule_id": "UNI-RANGE",
+                    "status": "warning",
+                    "column": "price",
+                    "row": 2,
+                    "observed_value": -10,
+                    "explanation": "Value < 0 & violates > 0 check",
+                }
+            ]
+        },
+        "profile": {
+            "anomalies": [
+                {
+                    "rule_id": "PROF_IQR_OUTLIER",
+                    "status": "Warning",
+                    "column": "price",
+                    "row": 3,
+                    "observed_value": 50000,
+                    "explanation": "Outlier > upper bound",
+                }
+            ]
+        },
+        "semantics": {
+            "suggestions": {
+                "price": {
+                    "concept": "price",
+                    "confidence": 0.75,
+                    "confirmed": False,
+                    "source": "name+value",
+                    "candidates": [("price", 0.75)],
+                }
+            },
+            "needs_confirmation": ["price"],
+            "conflicts": [],
+        },
+        "domain_results": {
+            "domain": "retail",
+            "findings": [
+                {
+                    "rule_id": f"RET-{i}",
+                    "status": "Invalid",
+                    "column": "price",
+                    "row": i,
+                    "observed_value": -i,
+                    "explanation": "Price < 0 & invalid",
+                }
+                for i in range(105)
+            ],
+        },
+    }
+
+    csv_text = generate_report(analysis, "csv").decode("utf-8")
+    assert "-10" in csv_text
+    assert "50000" in csv_text
+    assert "UNI-RANGE" in csv_text
+    assert "Reason" in csv_text
+    assert "Unevaluated" in csv_text
+
+    wb = load_workbook(io.BytesIO(generate_report(analysis, "excel")))
+    assert wb["Anomalies"].max_row == 3  # header + 1 profile + 1 universal warning
+    assert wb["Semantics"]["B2"].value == "price"
+
+    pdf_bytes = generate_report(analysis, "pdf")
+    assert pdf_bytes.startswith(b"%PDF")
+    assert len(pdf_bytes) > 1000

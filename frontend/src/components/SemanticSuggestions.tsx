@@ -16,12 +16,13 @@ export default function SemanticSuggestions({
   saving,
   onConfirm,
 }: SemanticSuggestionsProps) {
+  const safeSuggestions = Array.isArray(suggestions) ? suggestions : [];
   const [draft, setDraft] = useState<Record<string, string>>({});
-  const [selectedDomain, setSelectedDomain] = useState<string>(activeDomain || "retail");
+  const [selectedDomain, setSelectedDomain] = useState<string>(activeDomain || "");
 
   useEffect(() => {
     const initial: Record<string, string> = { ...confirmedSemantics };
-    for (const item of suggestions) {
+    for (const item of safeSuggestions) {
       if (!initial[item.column] && item.suggested_type) {
         initial[item.column] = item.suggested_type;
       }
@@ -30,7 +31,7 @@ export default function SemanticSuggestions({
   }, [suggestions, confirmedSemantics]);
 
   useEffect(() => {
-    setSelectedDomain(activeDomain || "retail");
+    setSelectedDomain(activeDomain || "");
   }, [activeDomain]);
 
   function handleSave() {
@@ -44,7 +45,7 @@ export default function SemanticSuggestions({
         Confirm or adjust detected column meanings before applying domain-specific rules.
       </p>
 
-      {suggestions.length > 0 ? (
+      {safeSuggestions.length > 0 ? (
         <>
           <div className="table-wrap">
             <table>
@@ -59,7 +60,7 @@ export default function SemanticSuggestions({
                 </tr>
               </thead>
               <tbody>
-                {suggestions.map((item) => (
+                {safeSuggestions.map((item) => (
                   <tr key={item.column}>
                     <td>
                       <strong>{item.column}</strong>

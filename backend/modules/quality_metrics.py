@@ -14,7 +14,30 @@ Design rules followed:
 from __future__ import annotations
 
 from collections import defaultdict
+import re
 from typing import Any
+
+
+_DUPLICATE_RULE_RE = re.compile(r"(?:^|[_\-\s])dup(?:licate)?s?(?:$|[_\-\s])", re.IGNORECASE)
+
+
+def _is_duplicate_finding(finding: dict[str, Any]) -> bool:
+    """Detect duplicate-row findings whether tagged via category or rule_id."""
+    category = str(finding.get("category") or "").strip().lower()
+    if category in {"duplicate", "duplicates", "uniqueness"}:
+        return True
+    rule_id = str(finding.get("rule_id") or "")
+    return bool(_DUPLICATE_RULE_RE.search(rule_id))
+
+
+def _anomaly_dedupe_key(item: dict[str, Any]) -> tuple[str, str, Any, str]:
+    """Build a canonical key so anomalies aren't double-counted across engines."""
+    return (
+        str(item.get("rule_id") or ""),
+        str(item.get("column") or ""),
+        item.get("row"),
+        str(item.get("explanation") or ""),
+    )
 
 
 def _safe_percentage(numerator: int | float, denominator: int | float) -> float | None:
@@ -114,7 +137,13 @@ def _extract_column_counts(
     findings = universal_results.get("findings") or []
     row_count = int((metadata or {}).get("row_count") or 0)
     per_cell: dict[tuple[str, Any], str] = {}
-    columns_seen: set[str] = set()
+    columns_seen: dict[str, None] = {}
+
+    # Seed with known dataset columns so clean columns with zero findings are
+    # never dropped from column summaries or dataset-wide denominators.
+    for col in (metadata or {}).get("columns") or []:
+        if col is not None and str(col):
+            columns_seen[str(col)] = None
 
     for finding in findings:
         if not isinstance(finding, dict):
@@ -125,7 +154,7 @@ def _extract_column_counts(
         if not column or str(column).lower() in {"*", "all", "dataset", "row"}:
             continue
         col_name = str(column)
-        columns_seen.add(col_name)
+        columns_seen[col_name] = None
         if row is None:
             continue
         cell_key = (col_name, row)
@@ -151,20 +180,25 @@ def _extract_anomalies(
     universal_results: dict[str, Any],
     profile_results: dict[str, Any] | None,
 ) -> tuple[list[dict[str, Any]], int]:
-    """Collect anomaly warnings and evaluated observation count from Member 3."""
+    """Collect deduplicated anomaly warnings and evaluated observation count."""
     anomalies: list[dict[str, Any]] = []
+    seen_keys: set[tuple[str, str, Any, str]] = set()
     evaluated_observations = 0
 
     if profile_results:
         raw_anomalies = profile_results.get("anomalies") or []
         for item in raw_anomalies:
-            if isinstance(item, dict):
+            if not isinstance(item, dict):
+                continue
+            key = _anomaly_dedupe_key(item)
+            if key not in seen_keys:
+                seen_keys.add(key)
                 anomalies.append(item)
 
         if profile_results.get("evaluated_observations") is not None:
             evaluated_observations = max(0, int(profile_results["evaluated_observations"]))
         else:
-            # Sum numeric/evaluated observations reported in column profiles if available.
+            # Sum numeric/evaluated observations reported in column profiles.
             columns = profile_results.get("columns") or {}
             col_iter = columns.values() if isinstance(columns, dict) else columns
             for col_info in col_iter:
@@ -176,6 +210,15 @@ def _extract_anomalies(
                     evaluated_observations += max(0, int(col_info["anomaly_evaluated_count"]))
                 elif col_info.get("numeric_count") is not None:
                     evaluated_observations += max(0, int(col_info["numeric_count"]))
+                elif (
+                    col_info.get("row_count") is not None
+                    and col_info.get("missing_count") is not None
+                    and ("mean" in col_info or "std" in col_info)
+                ):
+                    # Member 3's profiler emits mean/std only for numeric columns;
+                    # use its non-missing count rather than counting text columns.
+                    non_missing = max(0, int(col_info["row_count"]) - int(col_info["missing_count"]))
+                    evaluated_observations += non_missing
 
     # Also include any warning/anomaly findings forwarded inside universal_results.
     for finding in universal_results.get("findings") or []:
@@ -184,7 +227,9 @@ def _extract_anomalies(
         status = _normalize_status(finding.get("status"))
         category = str(finding.get("category") or "").strip().lower()
         if status == "warning" or category in {"anomaly", "outlier"}:
-            if finding not in anomalies:
+            key = _anomaly_dedupe_key(finding)
+            if key not in seen_keys:
+                seen_keys.add(key)
                 anomalies.append(finding)
 
     return anomalies, evaluated_observations
@@ -206,8 +251,7 @@ def _extract_row_metrics(
         dup_findings = [
             f
             for f in (universal_results.get("findings") or [])
-            if isinstance(f, dict)
-            and str(f.get("category") or "").lower() == "duplicate"
+            if isinstance(f, dict) and _is_duplicate_finding(f)
         ]
         dup_count = len(dup_findings)
         eval_dup_rows = default_rows if dup_info is not False else 0

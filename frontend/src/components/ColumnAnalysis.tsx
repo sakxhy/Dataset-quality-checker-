@@ -16,6 +16,10 @@ function fmtVal(value: unknown): string {
   return String(value);
 }
 
+function getObservedValue(item: Finding): unknown {
+  return item.value !== undefined ? item.value : item.observed_value;
+}
+
 export default function ColumnAnalysis({
   columnSummaries,
   profiles,
@@ -41,6 +45,7 @@ export default function ColumnAnalysis({
                 <th>Completeness</th>
                 <th>Validity</th>
                 <th>Coverage</th>
+                <th>Unique</th>
                 <th>Mean / Median</th>
                 <th>Min / Max</th>
                 <th>Anomalies</th>
@@ -61,7 +66,14 @@ export default function ColumnAnalysis({
                     <td>{fmtPct(col.completeness)}</td>
                     <td>{fmtPct(col.validity)}</td>
                     <td>{fmtPct(col.validation_coverage)}</td>
-                    <td>
+                    <td>{prof.unique_count ?? "-"}</td>
+                    <td
+                      title={
+                        prof.std !== undefined && prof.std !== null
+                          ? `Std dev: ${fmtVal(prof.std)}`
+                          : undefined
+                      }
+                    >
                       {prof.mean !== undefined || prof.median !== undefined
                         ? `${fmtVal(prof.mean)} / ${fmtVal(prof.median)}`
                         : "-"}
@@ -116,7 +128,7 @@ export default function ColumnAnalysis({
                     </td>
                     <td>{item.column || "-"}</td>
                     <td>{item.row ?? "-"}</td>
-                    <td>{fmtVal(item.value)}</td>
+                    <td>{fmtVal(getObservedValue(item))}</td>
                     <td>{item.explanation}</td>
                   </tr>
                 ))}

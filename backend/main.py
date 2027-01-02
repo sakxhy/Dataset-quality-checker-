@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import importlib
 import inspect
+import math
 import os
 import sys
 import tempfile
@@ -51,7 +52,7 @@ class ConfirmSemanticsRequest(BaseModel):
     """Request body when the user confirms or overrides column meanings."""
 
     confirmed_semantics: dict[str, str] = Field(default_factory=dict)
-    domain: str | None = Field(default="retail")
+    domain: str | None = Field(default=None)
 
 
 app = FastAPI(
@@ -77,15 +78,37 @@ app.add_middleware(
 )
 
 
-def _get_callable(module_path: str, func_name: str, owner: str) -> Any | None:
-    """Safely import a teammate's function without failing if not merged yet."""
+def _import_callable(
+    module_path: str,
+    func_name: str,
+) -> tuple[Any | None, str | None, str | None]:
+    """Safely import a module function and distinguish missing modules from errors.
+
+    Returns:
+        Tuple of ``(callable_or_none, status_kind, error_detail)`` where
+        ``status_kind`` is ``None`` on success, ``"missing"`` when the module
+        itself is not merged yet, or ``"error"`` when importing/loading failed.
+    """
     try:
         module = importlib.import_module(module_path)
-    except ModuleNotFoundError:
-        return None
-    except Exception:
-        return None
-    return getattr(module, func_name, None)
+    except ModuleNotFoundError as exc:
+        missing_name = exc.name or ""
+        if missing_name == module_path or module_path.startswith(f"{missing_name}."):
+            return None, "missing", None
+        return None, "error", f"Missing dependency '{missing_name}' while importing {module_path}: {exc}"
+    except Exception as exc:
+        return None, "error", f"Failed to import {module_path}: {exc}"
+
+    fn = getattr(module, func_name, None)
+    if fn is None:
+        return None, "error", f"Module {module_path} does not define '{func_name}'."
+    return fn, None, None
+
+
+def _get_callable(module_path: str, func_name: str, owner: str) -> Any | None:
+    """Safely import a teammate's function without failing if not merged yet."""
+    fn, _kind, _error = _import_callable(module_path, func_name)
+    return fn
 
 
 def get_module_status() -> dict[str, dict[str, Any]]:
@@ -99,12 +122,15 @@ def get_module_status() -> dict[str, dict[str, Any]]:
     }
     status: dict[str, dict[str, Any]] = {}
     for key, (mod_path, fn_name, owner) in checks.items():
-        fn = _get_callable(mod_path, fn_name, owner)
-        status[key] = {
+        fn, kind, error = _import_callable(mod_path, fn_name)
+        entry: dict[str, Any] = {
             "owner": owner,
             "module": f"{mod_path}.{fn_name}",
             "available": fn is not None,
         }
+        if kind == "error" and error:
+            entry["error"] = error
+        status[key] = entry
     status["member4_quality_metrics"] = {
         "owner": "Member 4",
         "module": "modules.quality_metrics.calculate_quality_metrics",
@@ -119,17 +145,25 @@ def get_module_status() -> dict[str, dict[str, Any]]:
 
 
 def _require_callable(module_path: str, func_name: str, owner: str) -> Any:
-    """Fetch a teammate's function or raise HTTP 503 with a clear message."""
+    """Fetch a teammate's function or raise HTTP 503/500 with a clear message."""
     fn = _get_callable(module_path, func_name, owner)
-    if fn is None:
+    if fn is not None:
+        return fn
+
+    # Re-inspect only when unavailable so real import errors are surfaced clearly.
+    _check_fn, kind, error = _import_callable(module_path, func_name)
+    if kind == "error" and error:
         raise HTTPException(
-            status_code=503,
-            detail=(
-                f"{owner} module is not integrated yet: "
-                f"missing {module_path}.{func_name}."
-            ),
+            status_code=500,
+            detail=f"{owner} module failed to load ({module_path}.{func_name}): {error}",
         )
-    return fn
+    raise HTTPException(
+        status_code=503,
+        detail=(
+            f"{owner} module is not integrated yet: "
+            f"missing {module_path}.{func_name}."
+        ),
+    )
 
 
 def _call_load_dataset(load_fn: Any, file_path: Path, original_filename: str) -> tuple[Any, dict[str, Any]]:
@@ -157,14 +191,45 @@ def _call_domain_rules(
     domain: str,
     confirmed_semantics: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Call Member 3's run_domain_rules respecting its signature."""
+    """Call Member 3's run_domain_rules respecting its parameter names."""
     sig = inspect.signature(domain_fn)
     kwargs: dict[str, Any] = {}
     if "domain" in sig.parameters:
         kwargs["domain"] = domain
-    if confirmed_semantics and "confirmed_semantics" in sig.parameters:
-        kwargs["confirmed_semantics"] = confirmed_semantics
+    if confirmed_semantics:
+        if "column_map" in sig.parameters:
+            kwargs["column_map"] = confirmed_semantics
+        elif "confirmed_semantics" in sig.parameters:
+            kwargs["confirmed_semantics"] = confirmed_semantics
+        elif "confirmed_mappings" in sig.parameters:
+            kwargs["confirmed_mappings"] = confirmed_semantics
     return domain_fn(df.copy(), **kwargs)
+
+
+def _call_detect_semantics(
+    semantic_fn: Any,
+    df: Any,
+    confirmed_mappings: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Call Member 3's detect_semantics respecting its parameter names."""
+    sig = inspect.signature(semantic_fn)
+    kwargs: dict[str, Any] = {}
+    if confirmed_mappings:
+        if "confirmed_mappings" in sig.parameters:
+            kwargs["confirmed_mappings"] = confirmed_mappings
+        elif "confirmed_semantics" in sig.parameters:
+            kwargs["confirmed_semantics"] = confirmed_mappings
+    return semantic_fn(df.copy(), **kwargs)
+
+
+def _normalize_finding(item: Any) -> dict[str, Any]:
+    """Ensure every finding uses canonical ``value`` alongside ``observed_value``."""
+    if not isinstance(item, dict):
+        return {"rule_id": "UNKNOWN", "status": "warning", "explanation": str(item)}
+    normalized = dict(item)
+    if "value" not in normalized and "observed_value" in normalized:
+        normalized["value"] = normalized["observed_value"]
+    return normalized
 
 
 def _normalize_universal_output(raw: dict[str, Any] | None) -> dict[str, Any]:
@@ -172,7 +237,7 @@ def _normalize_universal_output(raw: dict[str, Any] | None) -> dict[str, Any]:
         return {"findings": [], "cell_classifications": {}}
     return {
         **raw,
-        "findings": raw.get("findings") or [],
+        "findings": [_normalize_finding(f) for f in (raw.get("findings") or [])],
         "cell_classifications": raw.get("cell_classifications") or {},
     }
 
@@ -183,31 +248,116 @@ def _normalize_profile_output(raw: dict[str, Any] | None) -> dict[str, Any]:
     return {
         **raw,
         "columns": raw.get("columns") or {},
-        "anomalies": raw.get("anomalies") or [],
+        "anomalies": [_normalize_finding(a) for a in (raw.get("anomalies") or [])],
+    }
+
+
+def _normalize_domain_output(raw: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    return {
+        **raw,
+        "findings": [_normalize_finding(f) for f in (raw.get("findings") or [])],
     }
 
 
 def _normalize_semantic_output(raw: dict[str, Any] | None) -> dict[str, Any]:
+    """Normalize both list-based and Member 3 dict-based semantic outputs."""
     if not isinstance(raw, dict):
         return {"suggestions": []}
-    return {
-        **raw,
-        "suggestions": raw.get("suggestions") or [],
-    }
+
+    raw_suggestions = raw.get("suggestions")
+    if isinstance(raw_suggestions, list):
+        return {
+            **raw,
+            "suggestions": [dict(item) for item in raw_suggestions if isinstance(item, dict)],
+        }
+
+    if isinstance(raw_suggestions, dict):
+        needs_review = {str(col) for col in (raw.get("needs_confirmation") or [])}
+        conflicts_by_col: dict[str, str] = {}
+        for conflict in raw.get("conflicts") or []:
+            if isinstance(conflict, dict) and conflict.get("column") is not None:
+                conflicts_by_col[str(conflict["column"])] = str(
+                    conflict.get("explanation") or "Ambiguous column meaning."
+                )
+
+        source_labels = {
+            "user_confirmed": "Confirmed by user.",
+            "relationship+name": "Inferred from column name and cross-column relationship.",
+            "name+value": "Inferred from column name and sample values.",
+        }
+
+        normalized_list: list[dict[str, Any]] = []
+        for col, info in raw_suggestions.items():
+            col_name = str(col)
+            if not isinstance(info, dict):
+                continue
+            concept = info.get("concept")
+            source = str(info.get("source") or "")
+            is_user_confirmed = source == "user_confirmed"
+            raw_candidates = info.get("candidates") or []
+            candidates = [
+                str(cand[0]) if isinstance(cand, (list, tuple)) and cand else str(cand)
+                for cand in raw_candidates
+                if cand is not None
+            ]
+            flagged_for_review = (
+                col_name in needs_review
+                or col_name in conflicts_by_col
+                or (bool(concept) and not is_user_confirmed and not info.get("confirmed"))
+            )
+            if is_user_confirmed:
+                status = "confirmed"
+                flagged_for_review = False
+            elif flagged_for_review:
+                status = "uncertain"
+            elif concept:
+                status = "suggested"
+            else:
+                status = "unmatched"
+
+            reason = conflicts_by_col.get(col_name) or source_labels.get(
+                source,
+                f"Source: {source}" if source else "No strong semantic match found.",
+            )
+
+            entry: dict[str, Any] = {
+                "column": col_name,
+                "suggested_type": concept,
+                "confidence": info.get("confidence"),
+                "candidates": candidates,
+                "needs_confirmation": flagged_for_review,
+                "status": status,
+                "source": source or None,
+                "reason": reason,
+            }
+            if is_user_confirmed and concept:
+                entry["confirmed_type"] = concept
+            normalized_list.append(entry)
+
+        return {
+            **raw,
+            "suggestions": normalized_list,
+        }
+
+    return {**raw, "suggestions": []}
 
 
 def _build_json_safe(value: Any) -> Any:
-    """Convert numpy/pandas scalar values so FastAPI can serialize JSON cleanly."""
+    """Convert numpy/pandas scalars and non-finite floats for strict JSON output."""
     if isinstance(value, dict):
         return {str(k): _build_json_safe(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
         return [_build_json_safe(v) for v in value]
     if hasattr(value, "item"):
         try:
-            return value.item()
+            value = value.item()
         except Exception:
             return str(value)
-    if value != value:  # NaN check without importing pandas/numpy
+    if isinstance(value, float) and (math.isnan(value) or math.isinf(value)):
+        return None
+    if value != value:  # Fallback NaN check for custom numeric types
         return None
     return value
 
@@ -321,9 +471,12 @@ async def analyze_dataset(
     integration_warnings: list[str] = []
 
     # Run analytical engines on copies so the original DataFrame is never modified.
-    universal_checks = _normalize_universal_output(universal_fn(df.copy()))
-    profile = _normalize_profile_output(profile_fn(df.copy()))
-    semantics = _normalize_semantic_output(semantic_fn(df.copy()))
+    try:
+        universal_checks = _normalize_universal_output(universal_fn(df.copy()))
+        profile = _normalize_profile_output(profile_fn(df.copy()))
+        semantics = _normalize_semantic_output(_call_detect_semantics(semantic_fn, df))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     # Only run domain rules when the user explicitly selects a domain.
     # Semantic guesses never silently trigger business rules on their own.
@@ -334,7 +487,12 @@ async def analyze_dataset(
             "modules.domain_rules.retail", "run_domain_rules", "Member 3"
         )
         if domain_fn is not None:
-            domain_results = _call_domain_rules(domain_fn, df, domain=selected_domain)
+            try:
+                domain_results = _normalize_domain_output(
+                    _call_domain_rules(domain_fn, df, domain=selected_domain)
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
         else:
             integration_warnings.append(
                 "Member 3 domain rules module (modules.domain_rules.retail.run_domain_rules) "
@@ -399,19 +557,51 @@ def confirm_semantics(
         if str(meaning).strip()
     }
 
-    # Update suggestion statuses so the dashboard reflects user confirmation.
+    # Re-run semantic detection with confirmed mappings when available so
+    # normalized suggestions stay aligned with Member 3's semantic engine.
+    semantic_fn = _get_callable(
+        "modules.semantic_engine", "detect_semantics", "Member 3"
+    )
+    if semantic_fn is not None and confirmed:
+        try:
+            updated_semantics = _normalize_semantic_output(
+                _call_detect_semantics(semantic_fn, df, confirmed_mappings=confirmed)
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    else:
+        updated_semantics = _normalize_semantic_output(previous.get("semantics"))
+
+    # Ensure every user-confirmed column is marked confirmed in the suggestion list.
     suggestions = []
-    for item in (previous.get("semantics") or {}).get("suggestions") or []:
+    seen_columns: set[str] = set()
+    for item in updated_semantics.get("suggestions") or []:
         updated = dict(item)
         col = str(updated.get("column", ""))
+        seen_columns.add(col)
         if col in confirmed:
             updated["confirmed_type"] = confirmed[col]
             updated["needs_confirmation"] = False
             updated["status"] = "confirmed"
+            updated["reason"] = updated.get("reason") or "Confirmed by user."
         suggestions.append(updated)
-    updated_semantics = {**(previous.get("semantics") or {}), "suggestions": suggestions}
+    for col, meaning in confirmed.items():
+        if col not in seen_columns:
+            suggestions.append(
+                {
+                    "column": col,
+                    "suggested_type": meaning,
+                    "confirmed_type": meaning,
+                    "confidence": 1.0,
+                    "needs_confirmation": False,
+                    "status": "confirmed",
+                    "source": "user_confirmed",
+                    "reason": "Confirmed by user.",
+                }
+            )
+    updated_semantics = {**updated_semantics, "suggestions": suggestions}
 
-    # Re-run domain rules if a domain is active and Member 3's module exists.
+    # Re-run domain rules only when a domain is explicitly selected.
     domain_results = previous.get("domain_results")
     selected_domain = (payload.domain or "").strip().lower()
     if selected_domain:
@@ -419,12 +609,17 @@ def confirm_semantics(
             "modules.domain_rules.retail", "run_domain_rules", "Member 3"
         )
         if domain_fn is not None:
-            domain_results = _call_domain_rules(
-                domain_fn,
-                df,
-                domain=selected_domain,
-                confirmed_semantics=confirmed,
-            )
+            try:
+                domain_results = _normalize_domain_output(
+                    _call_domain_rules(
+                        domain_fn,
+                        df,
+                        domain=selected_domain,
+                        confirmed_semantics=confirmed,
+                    )
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
         else:
             warnings.append(
                 "Semantic confirmations saved, but Member 3 domain rules module "
@@ -473,7 +668,7 @@ def download_report(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     fmt = report_format.strip().lower()
-    base_name = Path(record["result"]["metadata"].get("filename", "dataset")).stem
+    base_name = Path(record["result"]["metadata"].get("filename", "dataset")).stem or "dataset"
 
     if fmt == "csv":
         media_type = "text/csv; charset=utf-8"

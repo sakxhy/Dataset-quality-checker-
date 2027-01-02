@@ -24,11 +24,7 @@ export async function analyzeDatasetFile(
     formData.append("domain", domain);
   }
 
-  const response = await api.post<AnalysisResponse>("/analyze", formData, {
-    headers: {
-      "Content-Type": "multipart/form-data",
-    },
-  });
+  const response = await api.post<AnalysisResponse>("/analyze", formData);
   return response.data;
 }
 

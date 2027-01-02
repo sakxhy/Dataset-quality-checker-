@@ -87,28 +87,34 @@ export interface Finding {
   column?: string | null;
   row?: number | null;
   value?: unknown;
+  observed_value?: unknown;
   explanation: string;
   category?: string;
 }
 
 export interface ColumnProfile {
   dtype?: string;
+  row_count?: number;
   mean?: number | null;
   median?: number | null;
+  std?: number | null;
   min?: number | string | null;
   max?: number | string | null;
   unique_count?: number;
   missing_count?: number;
+  missing_ratio?: number;
+  top_values?: Record<string, number>;
   patterns?: unknown;
   distribution?: unknown;
 }
 
 export interface SemanticSuggestion {
   column: string;
-  suggested_type?: string;
+  suggested_type?: string | null;
   confirmed_type?: string;
   confidence?: number;
   status?: string;
+  source?: string | null;
   candidates?: string[];
   needs_confirmation?: boolean;
   reason?: string;
@@ -146,6 +152,7 @@ export interface ModuleStatusItem {
   owner: string;
   module: string;
   available: boolean;
+  error?: string;
 }
 
 export interface HealthResponse {

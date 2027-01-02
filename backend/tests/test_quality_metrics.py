@@ -152,3 +152,60 @@ def test_zero_denominators_return_none():
     assert result["metrics"]["validity"]["percentage"] is None
     assert result["metrics"]["consistency"]["percentage"] is None
     assert result["metrics"]["anomaly_rate"]["percentage"] is None
+
+
+def test_fallback_preserves_clean_columns_and_detects_rule_id_duplicates():
+    universal_results = {
+        "findings": [
+            {
+                "rule_id": "UNI-TYPE-001",
+                "status": "invalid",
+                "column": "price",
+                "row": 2,
+                "explanation": "Non-numeric price.",
+            },
+            {
+                "rule_id": "UNI_DUPLICATE_ROW",
+                "status": "invalid",
+                "column": "dataset",
+                "row": 4,
+                "explanation": "Duplicate record.",
+            },
+        ]
+    }
+    metadata = {"row_count": 4, "column_count": 2, "columns": ["order_id", "price"]}
+    profile_results = {
+        "columns": {
+            "order_id": {"row_count": 4, "missing_count": 0, "mean": 2.5, "std": 1.29},
+            "price": {"row_count": 4, "missing_count": 1, "mean": 100.0, "std": 10.0},
+        },
+        "anomalies": [
+            {
+                "rule_id": "PROF_IQR_OUTLIER",
+                "status": "Warning",
+                "column": "price",
+                "row": 3,
+                "observed_value": 9999.0,
+                "explanation": "Possible outlier.",
+            }
+        ],
+    }
+
+    result = calculate_quality_metrics(
+        universal_results=universal_results,
+        profile_results=profile_results,
+        metadata=metadata,
+    )
+    # Clean column order_id must still appear in summaries and denominators.
+    cols = {c["column"] for c in result["column_summaries"]}
+    assert cols == {"order_id", "price"}
+    assert result["cell_distribution"]["eligible_cells"] == 8
+    assert result["cell_distribution"]["valid_cells"] == 7
+    assert result["cell_distribution"]["invalid_cells"] == 1
+
+    # Duplicate detected from rule_id even without category="duplicate".
+    assert result["metrics"]["uniqueness"]["duplicate_records"] == 1
+    assert result["metrics"]["uniqueness"]["percentage"] == 75.0
+
+    # Anomaly rate uses numeric non-missing observations (4 + 3 = 7).
+    assert result["metrics"]["anomaly_rate"]["denominator"] == 7

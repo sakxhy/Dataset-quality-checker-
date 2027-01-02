@@ -7,6 +7,10 @@ interface IssuesTableProps {
   domainName?: string;
 }
 
+function getObservedValue(item: Finding): unknown {
+  return item.value !== undefined ? item.value : item.observed_value;
+}
+
 export default function IssuesTable({
   universalFindings,
   domainFindings,
@@ -41,7 +45,7 @@ export default function IssuesTable({
           item.rule_id,
           item.column || "",
           item.explanation,
-          String(item.value ?? ""),
+          String(getObservedValue(item) ?? ""),
         ]
           .join(" ")
           .toLowerCase();
@@ -134,9 +138,10 @@ export default function IssuesTable({
                   <td>{item.column || "dataset"}</td>
                   <td>{item.row ?? "-"}</td>
                   <td>
-                    {item.value === null || item.value === undefined || item.value === ""
-                      ? "-"
-                      : String(item.value)}
+                    {(() => {
+                      const val = getObservedValue(item);
+                      return val === null || val === undefined || val === "" ? "-" : String(val);
+                    })()}
                   </td>
                   <td>{item.explanation}</td>
                 </tr>

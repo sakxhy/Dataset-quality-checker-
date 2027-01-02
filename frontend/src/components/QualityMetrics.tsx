@@ -44,6 +44,7 @@ export default function QualityMetrics({ metricsBlock }: QualityMetricsProps) {
     value: entry.data.percentage ?? 0,
     isApplicable: entry.data.percentage !== null,
   }));
+  const hasNaMetrics = barData.some((entry) => !entry.isApplicable);
 
   return (
     <section className="card">
@@ -109,13 +110,22 @@ export default function QualityMetrics({ metricsBlock }: QualityMetricsProps) {
               <XAxis dataKey="name" tick={{ fontSize: 11 }} />
               <YAxis domain={[0, 100]} tick={{ fontSize: 11 }} />
               <Tooltip
-                formatter={(val: number, _name, item) =>
-                  item?.payload?.isApplicable ? `${val.toFixed(2)}%` : "N/A"
-                }
+                formatter={(val, _name, item) => {
+                  const isApplicable = item?.payload?.isApplicable;
+                  const numericVal = typeof val === "number" ? val : Number(val);
+                  return isApplicable && Number.isFinite(numericVal)
+                    ? `${numericVal.toFixed(2)}%`
+                    : "N/A (not evaluated)";
+                }}
               />
               <Bar dataKey="value" fill="#1e3a5f" radius={[4, 4, 0, 0]} />
             </BarChart>
           </ResponsiveContainer>
+          {hasNaMetrics && (
+            <div className="stat-meta" style={{ marginTop: "0.35rem" }}>
+              Metrics marked N/A were not applicable or evaluated and are shown without a bar.
+            </div>
+          )}
         </div>
       </div>
 

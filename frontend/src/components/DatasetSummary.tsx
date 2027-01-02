@@ -70,13 +70,20 @@ export default function DatasetSummary({
               <tbody>
                 {previewRows.map((row, idx) => (
                   <tr key={idx}>
-                    {columns.map((col) => (
-                      <td key={col}>
-                        {row[col] === null || row[col] === undefined || row[col] === ""
-                          ? "-"
-                          : String(row[col])}
-                      </td>
-                    ))}
+                    {columns.map((col) => {
+                      const val = row[col];
+                      if (val === null || val === undefined || val === "") {
+                        return <td key={col}>-</td>;
+                      }
+                      if (typeof val === "string" && val.trim() === "") {
+                        return (
+                          <td key={col} style={{ color: "#94a3b8", fontStyle: "italic" }}>
+                            (whitespace)
+                          </td>
+                        );
+                      }
+                      return <td key={col}>{String(val)}</td>;
+                    })}
                   </tr>
                 ))}
               </tbody>

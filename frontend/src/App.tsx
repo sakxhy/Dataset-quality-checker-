@@ -1,11 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import axios from "axios";
 import {
   analyzeDatasetFile,
   confirmSemantics,
   fetchHealth,
 } from "./services/api";
-import type { AnalysisResponse, HealthResponse } from "./types";
+import type { AnalysisResponse, Finding, HealthResponse } from "./types";
 import FileUpload from "./components/FileUpload";
 import DatasetSummary from "./components/DatasetSummary";
 import QualityMetrics from "./components/QualityMetrics";
@@ -21,6 +21,30 @@ function extractErrorMessage(err: unknown): string {
     if (err.message) return err.message;
   }
   return "Something went wrong while communicating with the backend API.";
+}
+
+function mergeAnomalies(
+  profileAnomalies: Finding[],
+  universalFindings: Finding[]
+): Finding[] {
+  const merged: Finding[] = [];
+  const seen = new Set<string>();
+  const addUnique = (item: Finding) => {
+    const key = `${item.rule_id}|${item.column ?? ""}|${item.row ?? ""}|${item.explanation}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      merged.push(item);
+    }
+  };
+  for (const item of profileAnomalies) addUnique(item);
+  for (const item of universalFindings) {
+    const status = String(item.status || "").toLowerCase();
+    const category = String(item.category || "").toLowerCase();
+    if (status === "warning" || category === "anomaly" || category === "outlier") {
+      addUnique(item);
+    }
+  }
+  return merged;
 }
 
 export default function App() {
@@ -73,6 +97,17 @@ export default function App() {
   }
 
   const allModulesReady = health && health.missing_modules.length === 0;
+  const combinedAnomalies = useMemo(() => {
+    if (!analysis) return [];
+    return mergeAnomalies(
+      analysis.profile.anomalies || [],
+      analysis.universal_checks.findings || []
+    );
+  }, [analysis]);
+  const moduleErrors = useMemo(() => {
+    if (!health) return [];
+    return Object.values(health.modules).filter((mod) => !mod.available && mod.error);
+  }, [health]);
 
   return (
     <div className="app-container">
@@ -101,7 +136,7 @@ export default function App() {
 
       {health && health.missing_modules.length > 0 && (
         <div className="alert warning">
-          <strong>Integration Status:</strong> The following teammate modules are not merged yet:
+          <strong>Integration Status:</strong> The following teammate modules are not available:
           <div className="module-list">
             {health.missing_modules.map((mod) => (
               <code key={mod} style={{ background: "#fff", padding: "0.15rem 0.45rem", borderRadius: 4 }}>
@@ -109,6 +144,11 @@ export default function App() {
               </code>
             ))}
           </div>
+          {moduleErrors.map((mod) => (
+            <div key={mod.module} style={{ marginTop: "0.35rem", fontSize: "0.85rem" }}>
+              <code>{mod.module}</code>: {mod.error}
+            </div>
+          ))}
         </div>
       )}
 
@@ -143,7 +183,7 @@ export default function App() {
           <ColumnAnalysis
             columnSummaries={analysis.metrics.column_summaries}
             profiles={analysis.profile.columns}
-            anomalies={analysis.profile.anomalies}
+            anomalies={combinedAnomalies}
           />
 
           <IssuesTable

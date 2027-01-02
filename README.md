@@ -22,7 +22,7 @@ The system is built around three core analytical engines:
 | **Pydantic** | Data validation |
 | **OpenPyXL** | Excel file processing |
 | **React + TypeScript** | Frontend dashboard |
-| **Matplotlib / Plotly** | Data visualization |
+| **Recharts** | Data visualization |
 
 ---
 
