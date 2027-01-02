@@ -67,7 +67,8 @@ def detect_semantics(
     normalized_cols = {str(col): _normalize_name(str(col)) for col in df.columns}
     relationship_roles = _detect_multiplicative_triples(df, normalized_cols)
 
-    suggestions: dict[str, dict[str, Any]] = {}
+    suggestions: list[dict[str, Any]] = []
+    confirmed_concepts: dict[str, str] = {}
     needs_confirmation: list[str] = []
     conflicts: list[dict[str, Any]] = []
 
@@ -98,13 +99,18 @@ def detect_semantics(
         second_concept, second_score = ranked[1]
 
         if col_str in confirmed:
-            suggestions[col_str] = {
-                "concept": confirmed[col_str],
-                "confidence": 1.0,
-                "confirmed": True,
-                "source": "user_confirmed",
-                "candidates": ranked[:2],
-            }
+            concept = confirmed[col_str]
+            confirmed_concepts[col_str] = concept
+            suggestions.append(
+                {
+                    "column": col_str,
+                    "suggested_type": concept,
+                    "confidence": 1.0,
+                    "needs_confirmation": False,
+                    "status": "confirmed",
+                    "reason": "Confirmed by user mapping.",
+                }
+            )
             continue
 
         is_conflict = best_score >= 0.45 and (best_score - second_score) < 0.15
@@ -120,22 +126,38 @@ def detect_semantics(
             )
 
         confirmed_flag = best_score >= 0.85 and not is_conflict
-        if not confirmed_flag and best_score >= 0.4:
+        suggested_type = best_concept if best_score >= 0.4 else None
+        confidence = round(min(best_score, 1.0), 3)
+        needs_conf = (not confirmed_flag) and best_score >= 0.4
+
+        if confirmed_flag and suggested_type:
+            confirmed_concepts[col_str] = suggested_type
+        if needs_conf:
             needs_confirmation.append(col_str)
 
-        suggestions[col_str] = {
-            "concept": best_concept if best_score >= 0.4 else None,
-            "confidence": round(min(best_score, 1.0), 3),
-            "confirmed": confirmed_flag,
-            "source": "relationship+name" if rel_role == best_concept else "name+value",
-            "candidates": ranked[:2],
-        }
+        if is_conflict:
+            status = "conflict"
+            reason = f"Ambiguous match between '{best_concept}' and '{second_concept}'."
+        elif confirmed_flag:
+            status = "confirmed"
+            reason = f"High-confidence match for '{suggested_type}'."
+        elif needs_conf:
+            status = "pending"
+            reason = f"Suggested '{suggested_type}' ({confidence}); awaiting confirmation."
+        else:
+            status = "unmatched"
+            reason = "No strong semantic match detected."
 
-    confirmed_concepts = {
-        col: info["concept"]
-        for col, info in suggestions.items()
-        if info["confirmed"] and info["concept"]
-    }
+        suggestions.append(
+            {
+                "column": col_str,
+                "suggested_type": suggested_type,
+                "confidence": confidence,
+                "needs_confirmation": needs_conf,
+                "status": status,
+                "reason": reason,
+            }
+        )
 
     return {
         "suggestions": suggestions,

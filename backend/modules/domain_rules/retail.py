@@ -21,6 +21,7 @@ def run_domain_rules(
     df: pd.DataFrame,
     domain: str = "retail",
     column_map: dict[str, str] | None = None,
+    confirmed_semantics: dict[str, str] | None = None,
     accepted_statuses: set[str] | None = None,
     supported_currencies: set[str] | None = None,
     total_tolerance: float = 0.01,
@@ -29,7 +30,12 @@ def run_domain_rules(
         raise ValueError(f"Unsupported domain '{domain}'. Expected 'retail'.")
 
     working = df.copy(deep=True)
-    mapping = column_map or {}
+    mapping: dict[str, str] = {}
+    if column_map:
+        mapping.update(column_map)
+    if confirmed_semantics:
+        mapping.update(confirmed_semantics)
+
     statuses = {s.lower() for s in (accepted_statuses or DEFAULT_ACCEPTED_STATUSES)}
     currencies = {c.upper() for c in (supported_currencies or DEFAULT_SUPPORTED_CURRENCIES)}
     findings: list[dict[str, Any]] = []
@@ -57,14 +63,17 @@ def run_domain_rules(
             raw = working.at[idx, price_col]
             val = pd.to_numeric(raw, errors="coerce")
             if pd.notna(val) and float(val) < 0:
+                val_f = float(val)
                 findings.append(
                     {
                         "rule_id": "RETAIL_PRICE_NEGATIVE",
                         "status": "Invalid",
+                        "category": "domain",
                         "column": price_col,
                         "row": row_id,
-                        "observed_value": float(val),
-                        "explanation": f"Price must be non-negative; got {float(val)}.",
+                        "value": val_f,
+                        "observed_value": val_f,
+                        "explanation": f"Price must be non-negative; got {val_f}.",
                     }
                 )
 
@@ -72,14 +81,17 @@ def run_domain_rules(
             raw = working.at[idx, qty_col]
             val = pd.to_numeric(raw, errors="coerce")
             if pd.notna(val) and float(val) <= 0:
+                val_f = float(val)
                 findings.append(
                     {
                         "rule_id": "RETAIL_QTY_NON_POSITIVE",
                         "status": "Invalid",
+                        "category": "domain",
                         "column": qty_col,
                         "row": row_id,
-                        "observed_value": float(val),
-                        "explanation": f"Quantity must be positive; got {float(val)}.",
+                        "value": val_f,
+                        "observed_value": val_f,
+                        "explanation": f"Quantity must be positive; got {val_f}.",
                     }
                 )
 
@@ -87,14 +99,17 @@ def run_domain_rules(
             raw = working.at[idx, status_col]
             val_str = str(raw).strip().lower()
             if val_str not in statuses:
+                raw_s = str(raw)
                 findings.append(
                     {
                         "rule_id": "RETAIL_ORDER_STATUS_INVALID",
                         "status": "Invalid",
+                        "category": "domain",
                         "column": status_col,
                         "row": row_id,
-                        "observed_value": str(raw),
-                        "explanation": f"Unsupported order status '{raw}'.",
+                        "value": raw_s,
+                        "observed_value": raw_s,
+                        "explanation": f"Unsupported order status '{raw_s}'.",
                     }
                 )
 
@@ -102,14 +117,17 @@ def run_domain_rules(
             raw = working.at[idx, curr_col]
             curr_str = str(raw).strip().upper()
             if curr_str not in currencies:
+                raw_s = str(raw)
                 findings.append(
                     {
                         "rule_id": "RETAIL_CURRENCY_UNSUPPORTED",
                         "status": "Invalid",
+                        "category": "domain",
                         "column": curr_col,
                         "row": row_id,
-                        "observed_value": str(raw),
-                        "explanation": f"Unsupported currency '{raw}'.",
+                        "value": raw_s,
+                        "observed_value": raw_s,
+                        "explanation": f"Unsupported currency '{raw_s}'.",
                     }
                 )
 
@@ -119,16 +137,19 @@ def run_domain_rules(
             t = pd.to_numeric(working.at[idx, total_col], errors="coerce")
             if pd.notna(p) and pd.notna(q) and pd.notna(t):
                 expected = float(p) * float(q)
-                if abs(float(t) - expected) > total_tolerance:
+                t_f = float(t)
+                if abs(t_f - expected) > total_tolerance:
                     findings.append(
                         {
                             "rule_id": "RETAIL_ORDER_TOTAL_MISMATCH",
                             "status": "Invalid",
+                            "category": "domain",
                             "column": total_col,
                             "row": row_id,
-                            "observed_value": float(t),
+                            "value": t_f,
+                            "observed_value": t_f,
                             "explanation": (
-                                f"Order total {float(t)} does not match price*quantity "
+                                f"Order total {t_f} does not match price*quantity "
                                 f"({expected:.4g}) within tolerance {total_tolerance}."
                             ),
                         }
