@@ -78,6 +78,48 @@ Identifies dataset problems using reusable validation rules in Python, Pandas, N
 
 **Working process:** Receives the processed dataset → examines column types and characteristics → determines applicable validation rules → executes rules → records findings with row number, column, observed value, rule, and explanation.
 
+#### Core CLI Validation
+
+Run the standalone quality checker with:
+
+```bash
+python corecheck.py data/sample_dataset.csv
+```
+
+Optional rules can be loaded from a JSON file:
+
+```bash
+python corecheck.py data/sample_dataset.csv --rules validation_rules.json
+```
+
+Example `validation_rules.json`:
+
+```json
+{
+  "range_rules": {
+    "age": {"min": 0, "max": 120}
+  },
+  "format_rules": {
+    "email": {"pattern": "[^@]+@[^@]+\\.[^@]+"}
+  },
+  "type_rules": {
+    "quantity": "integer"
+  },
+  "consistency_rules": {
+    "start_before_end": {
+      "left": "start",
+      "right": "end",
+      "operator": "<"
+    }
+  }
+}
+```
+
+The checker reports missing and empty cells, incorrect types and formats,
+duplicate records, range and cross-column violations, and affected 1-based
+row and column references. It also returns a `Valid`, `Invalid`, or `Missing`
+classification for each evaluated cell.
+
 ### B. Semantic Engine
 Distinguishes technical data types from real-world column meanings (e.g., differentiating `salary`, `price`, or `quantity` among numeric columns) using Python dictionaries, regular expressions, Pandas, and custom logic:
 1. **Column name analysis** — Synonym dictionaries to identify familiar names.
